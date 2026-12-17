@@ -11,6 +11,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -26,9 +27,8 @@ import android.view.accessibility.AccessibilityNodeInfo
  * The accessibility backend, and the host for the socket thread. An enabled AccessibilityService
  * is already system-bound and long-lived, so there is no foreground service here.
  *
- * ponytail: gesture + editable-node injection only. No shortcuts, no key events, nothing in apps
- * that don't expose editable nodes (games, canvases, WebView-heavy UIs). Upgrade path is a
- * Shizuku Injector calling InputManager.injectInputEvent.
+ * Android 13+ can type directly into the active editor. Older devices and fields without
+ * an input connection use editable accessibility nodes.
  */
 class InjectorService : AccessibilityService(), Injector {
 
@@ -76,11 +76,9 @@ class InjectorService : AccessibilityService(), Injector {
     override var screenHeight = 0
         private set
 
-    // Cursor position is written from the socket thread and read on the main thread.
-    @Volatile
+    // Apply motion and button events in order on the main thread. A queued press
+    // must use the position at button-down, even if another move has arrived.
     private var cx = 0f
-
-    @Volatile
     private var cy = 0f
 
     // Shadow of the focused text field, main thread only. See syncBuffer.
@@ -154,6 +152,8 @@ class InjectorService : AccessibilityService(), Injector {
 
     fun disconnect() {
         pendingConnect = null
+        // A cancelled retry can exit from sleep without another socket callback.
+        ClientState.disconnect()
         client?.disconnect()
         client = null
         KeepAliveService.stop(this)
@@ -177,6 +177,10 @@ class InjectorService : AccessibilityService(), Injector {
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         )
+        // Accessibility gestures use full display coordinates, including the
+        // status bar and the area alongside the camera cutout.
+        lp.setFitInsetsTypes(0)
+        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         view.visibility = View.GONE
         windows.addView(view, lp)
         cursor = view
@@ -190,8 +194,10 @@ class InjectorService : AccessibilityService(), Injector {
     // -- Injector --------------------------------------------------------------------------
 
     override fun enter(x: Int, y: Int) {
-        setCursor(x.toFloat(), y.toFloat())
-        main.post { cursor?.visibility = View.VISIBLE }
+        main.post {
+            setCursor(x.toFloat(), y.toFloat())
+            cursor?.visibility = View.VISIBLE
+        }
     }
 
     override fun leave() {
@@ -201,17 +207,19 @@ class InjectorService : AccessibilityService(), Injector {
         }
     }
 
-    override fun moveTo(x: Int, y: Int) = setCursor(x.toFloat(), y.toFloat())
+    override fun moveTo(x: Int, y: Int) {
+        main.post { setCursor(x.toFloat(), y.toFloat()) }
+    }
 
-    override fun moveBy(dx: Int, dy: Int) = setCursor(cx + dx, cy + dy)
+    override fun moveBy(dx: Int, dy: Int) {
+        main.post { setCursor(cx + dx, cy + dy) }
+    }
 
     private fun setCursor(x: Float, y: Float) {
         cx = x.coerceIn(0f, (screenWidth - 1).toFloat())
         cy = y.coerceIn(0f, (screenHeight - 1).toFloat())
-        main.post {
-            cursor?.moveTo(cx, cy)
-            strokeStep()
-        }
+        cursor?.moveTo(cx, cy)
+        strokeStep()
     }
 
     override fun mouseDown(button: Int) {
@@ -343,11 +351,18 @@ class InjectorService : AccessibilityService(), Injector {
 
     // -- keyboard --------------------------------------------------------------------------
 
-    private fun applyKey(id: Int, mask: Int) {
+    private fun applyKey(id: Int, modifiers: Int) {
         if (id in MODIFIER_KEY_IDS) return
 
         if (id == KeyId.ESCAPE) {
             performGlobalAction(GLOBAL_ACTION_BACK)
+            return
+        }
+
+        val mask = editorModifiers(modifiers)
+        if (Build.VERSION.SDK_INT >= 33 && sendToEditor(id, mask)) {
+            editNode = null
+            bufText = ""
             return
         }
 
@@ -385,26 +400,19 @@ class InjectorService : AccessibilityService(), Injector {
 
             KeyId.isPrintable(id) -> splice(node, String(Character.toChars(id)))
 
-            else -> Logs.warn("dropped key 0x%04x".format(id))
+            else -> Logs.warn("unsupported editing key")
         }
     }
 
-    /**
-     * The achievable slice of modifier combos. An AccessibilityService cannot inject key events,
-     * so a shortcut only works where it maps onto a node action or a global action.
-     *
-     * ponytail: everything else is logged and dropped. There is no fix for that inside this
-     * backend; the Shizuku Injector is what makes arbitrary shortcuts possible.
-     */
+    // Global shortcuts and the fallback for editors without an input connection.
     private fun shortcut(id: Int, mask: Int) {
-        // Some servers send the control character rather than the letter for Ctrl combos.
-        val letter = if (id in 1..26) 'a'.code + id - 1 else id
+        val letter = shortcutLetter(id)
 
         if (mask and (KeyModifier.META or KeyModifier.SUPER) != 0) {
             when (letter) {
                 KeyId.TAB -> performGlobalAction(GLOBAL_ACTION_RECENTS)
                 'h'.code -> performGlobalAction(GLOBAL_ACTION_HOME)
-                else -> Logs.warn("dropped meta+0x%04x".format(id))
+                else -> Logs.warn("unsupported Meta shortcut")
             }
             return
         }
@@ -412,7 +420,7 @@ class InjectorService : AccessibilityService(), Injector {
         if (mask and KeyModifier.ALT != 0) {
             when (letter) {
                 KeyId.TAB -> performGlobalAction(GLOBAL_ACTION_RECENTS)
-                else -> Logs.warn("dropped alt+0x%04x".format(id))
+                else -> Logs.warn("unsupported Alt shortcut")
             }
             return
         }
@@ -438,7 +446,7 @@ class InjectorService : AccessibilityService(), Injector {
                 editNode = null
             }
 
-            else -> Logs.warn("dropped ctrl+0x%04x".format(id))
+            else -> Logs.warn("unsupported Ctrl shortcut")
         }
     }
 
@@ -528,6 +536,7 @@ class InjectorService : AccessibilityService(), Injector {
 
 /** Full-screen, untouchable overlay that draws the arrow wherever the server put the cursor. */
 private class CursorView(context: Context) : View(context) {
+    private val origin = IntArray(2)
     private var px = 0f
     private var py = 0f
 
@@ -546,6 +555,10 @@ private class CursorView(context: Context) : View(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
+        // Account for any remaining window offset on devices that still inset overlays.
+        getLocationOnScreen(origin)
+        val saved = canvas.save()
+        canvas.translate(-origin[0].toFloat(), -origin[1].toFloat())
         arrow.reset()
         arrow.moveTo(px, py)
         arrow.lineTo(px, py + 34f)
@@ -557,5 +570,6 @@ private class CursorView(context: Context) : View(context) {
         arrow.close()
         canvas.drawPath(arrow, fill)
         canvas.drawPath(arrow, outline)
+        canvas.restoreToCount(saved)
     }
 }

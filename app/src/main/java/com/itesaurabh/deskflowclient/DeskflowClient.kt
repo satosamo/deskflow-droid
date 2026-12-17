@@ -3,6 +3,8 @@ package com.itesaurabh.deskflowclient
 
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -28,6 +30,9 @@ class DeskflowClient(
     private val injector: Injector,
     private val secure: ((Socket) -> Socket)?
 ) : Thread("deskflow-client") {
+
+    private val main = Handler(Looper.getMainLooper())
+    private val session = ClientState.begin()
 
     @Volatile
     private var socket: Socket? = null
@@ -159,7 +164,7 @@ class DeskflowClient(
                     untrusted != null -> {
                         reason = "untrusted server certificate"
                         retry = false
-                        ClientState.untrusted(untrusted.fingerprint)
+                        main.post { session.untrusted(untrusted.fingerprint) }
                     }
 
                     // Misconfiguration. Retrying only fills the log with the same line.
@@ -174,14 +179,16 @@ class DeskflowClient(
         } finally {
             injector.leave()
             closeSocket()
-            report(reason, ClientState.Phase.Idle)
+            if (!stopping) {
+                report(reason, if (retry) ClientState.Phase.Connecting else ClientState.Phase.Idle)
+            }
         }
         return retry && !stopping
     }
 
     private fun report(line: String, phase: ClientState.Phase? = null) {
         Logs.add(line)
-        ClientState.report(line, phase)
+        main.post { session.report(line, phase) }
     }
 
     private fun handshake(input: DataInputStream, out: DataOutputStream) {

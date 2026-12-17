@@ -57,12 +57,18 @@ TLS off in the app means TLS off on the server. There is no negotiation.
 Move, tap, drag, flick, wheel scroll. Typing in text fields, plus backspace, delete, arrows, Home,
 End, Enter. Select all, copy, cut, paste. Escape and right-click go Back, Alt+Tab opens Recents.
 
+On Android 13 and newer the accessibility service uses the active editor's input connection.
+Click in the text field first. You can keep your usual phone keyboard. The app inserts text
+at the caret and sends editing commands to the editor, including Shift+arrows and Ctrl+Z/Y.
+Support for individual commands depends on the app. Older Android versions and fields without
+an input connection use editable accessibility nodes.
+
 ## What Doesn't
 
-Arbitrary shortcuts, and anything outside a text field: games, canvases, WebView-heavy apps.
-Android has no public key-injection API, so the accessibility backend can only act on nodes an app
-exposes. A Shizuku backend calling `InputManager.injectInputEvent` would lift that. Clipboard,
-drag-and-drop, and file transfer are read off the wire and dropped.
+Games and custom views without a text editor or an editable accessibility node cannot receive
+typing this way. System-wide hardware key injection and arbitrary shortcuts are unsupported.
+Copy, cut and paste use the phone's clipboard. Desktop clipboard sync, drag-and-drop between
+devices and file transfer are unsupported.
 
 ## Build
 
