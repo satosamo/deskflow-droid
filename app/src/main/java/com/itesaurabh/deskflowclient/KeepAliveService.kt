@@ -1,3 +1,4 @@
+// Modified by satosamo on 2026-12-17 for Deskflow Wi-Fi.
 package com.itesaurabh.deskflowclient
 
 import android.app.Notification
@@ -70,7 +71,7 @@ class KeepAliveService : Service() {
         )
 
         return Notification.Builder(this, CHANNEL)
-            .setContentTitle("Deskflow Droid")
+            .setContentTitle(getString(R.string.app_name))
             .setContentText("Connected to your desktop")
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentIntent(open)

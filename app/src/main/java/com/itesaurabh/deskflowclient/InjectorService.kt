@@ -1,9 +1,11 @@
+// Modified by satosamo on 2026-12-17 for Deskflow Wi-Fi.
 package com.itesaurabh.deskflowclient
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.accessibilityservice.GestureDescription.StrokeDescription
 import android.content.Context
+import android.net.ConnectivityManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -141,6 +143,7 @@ class InjectorService : AccessibilityService(), Injector {
         val app = applicationContext
         val secure = if (useTls) { socket: Socket -> Tls.wrap(app, socket, host, port) } else null
         client = DeskflowClient(
+            connectivity = app.getSystemService(ConnectivityManager::class.java),
             host = host,
             port = port,
             clientName = name,

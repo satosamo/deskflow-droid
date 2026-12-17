@@ -1,5 +1,8 @@
+// Modified by satosamo on 2026-12-17 for Deskflow Wi-Fi.
 package com.itesaurabh.deskflowclient
 
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.util.Log
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -18,6 +21,7 @@ import java.net.SocketTimeoutException
  * before the hello packet, so this happens before anything protocol-shaped is read or written.
  */
 class DeskflowClient(
+    private val connectivity: ConnectivityManager,
     private val host: String,
     private val port: Int,
     private val clientName: String,
@@ -81,6 +85,26 @@ class DeskflowClient(
         }
     }
 
+    // Samsung may keep cellular as the default even while the LAN is reachable.
+    // Look up Wi-Fi again on every retry so a reconnect uses the new network.
+    @Suppress("DEPRECATION")
+    private fun wifiSocket(): Socket {
+        val wifi = connectivity.allNetworks.firstOrNull { network ->
+            val caps = connectivity.getNetworkCapabilities(network)
+            caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        } ?: throw IOException("Waiting for Wi-Fi")
+        val address = wifi.getByName(host)
+        val candidate = wifi.socketFactory.createSocket()
+        socket = candidate
+        if (stopping) {
+            candidate.close()
+            throw IOException("Disconnected")
+        }
+        candidate.connect(InetSocketAddress(address, port), CONNECT_TIMEOUT_MS)
+        return candidate
+    }
+
     /** @return whether the failure is worth another attempt. */
     private fun attempt(): Boolean {
         var reason = "disconnected"
@@ -88,8 +112,7 @@ class DeskflowClient(
         serverClosed = false
         try {
             report("connecting to $host:$port", ClientState.Phase.Connecting)
-            var s: Socket = Socket()
-            s.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+            var s = wifiSocket()
             s.tcpNoDelay = true
             socket = s
 
@@ -123,7 +146,7 @@ class DeskflowClient(
             }
             reason = closeReason
         } catch (e: SocketTimeoutException) {
-            reason = "server went silent"
+            reason = "Timed out waiting for $host:$port on Wi-Fi"
         } catch (e: Exception) {
             if (!stopping) {
                 Log.w(TAG, "connection lost", e)

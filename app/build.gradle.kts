@@ -1,3 +1,4 @@
+// Modified by satosamo on 2026-12-17 for Deskflow Wi-Fi.
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -10,7 +11,8 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.itesaurabh.deskflowclient"
+        // Keep the upstream USB client and its certificate available independently.
+        applicationId = "com.itesaurabh.deskflowclient.wifi"
         // ACTION_IME_ENTER and WindowManager.currentWindowMetrics are both API 30.
         minSdk = 30
         targetSdk = 37

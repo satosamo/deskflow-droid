@@ -1,3 +1,4 @@
+// Modified by satosamo on 2026-12-17 for Deskflow Wi-Fi.
 package com.itesaurabh.deskflowclient
 
 import android.Manifest
@@ -12,6 +13,7 @@ import android.view.accessibility.AccessibilityManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -253,7 +255,7 @@ private fun TitleWithStatus() {
         StatusDot(accent, pulsing = phase == ClientState.Phase.Connecting)
         Column(modifier = Modifier.padding(start = 12.dp)) {
             Text(
-                text = "Deskflow Droid",
+                text = androidx.compose.ui.res.stringResource(R.string.app_name),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.W600
             )
@@ -266,8 +268,8 @@ private fun TitleWithStatus() {
 private class FormState(prefs: SharedPreferences, pinnedFingerprint: String?) {
     var host by mutableStateOf(prefs.getString("host", "").orEmpty())
     var port by mutableStateOf(prefs.getString("port", Protocol.DEFAULT_PORT.toString()).orEmpty())
-    var name by mutableStateOf(prefs.getString("name", "android").orEmpty())
-    var useTls by mutableStateOf(prefs.getBoolean("tls", false))
+    var name by mutableStateOf(prefs.getString("name", "Deskflow-Android").orEmpty())
+    var useTls by mutableStateOf(prefs.getBoolean("tls", true))
     var pinned by mutableStateOf(pinnedFingerprint)
 
     val resolvedPort: Int get() = port.trim().toIntOrNull() ?: Protocol.DEFAULT_PORT
@@ -291,7 +293,7 @@ private fun ConnectionScreen(serviceEnabled: Boolean, modifier: Modifier = Modif
     var logExpanded by remember { mutableStateOf(false) }
     val idle = ClientState.phase == ClientState.Phase.Idle
 
-    fun connect() {
+    fun startConnection() {
         form.save(prefs)
         val service = InjectorService.instance
         if (service != null) {
@@ -304,6 +306,28 @@ private fun ConnectionScreen(serviceEnabled: Boolean, modifier: Modifier = Modif
                 form.host.trim(), form.resolvedPort, form.name.trim(), form.useTls
             )
             ClientState.report("Waiting for the accessibility service to start")
+        }
+    }
+
+    val localNetwork = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startConnection()
+        } else {
+            val message = "Allow Nearby devices in app permissions to reach Deskflow on Wi-Fi."
+            Logs.warn(message)
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun connect() {
+        if (android.os.Build.VERSION.SDK_INT >= 37 &&
+            context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
+        ) {
+            localNetwork.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        } else {
+            startConnection()
         }
     }
 
